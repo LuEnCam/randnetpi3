@@ -165,9 +165,12 @@ otherwise keeps a stranger out. A telephone line simulator on a desk is fine;
 a real phone line or a VoIP number is not. It is off by default.
 
 It does not weaken the CHAP maths or expose any key: pppd still challenges the
-disk, the plugin only skips the comparison. Verified against real pppd 2.4.9
-and 2.5.2 (`pppd_plugin/tests/pppd_plugin_test.sh`): a disk authenticates with
-a key the bridge does not have only when the option is on.
+disk, the plugin only skips the comparison. It also authorizes the peer's IP
+address (the plugin skips pppd's secret lookup, so pppd would otherwise refuse
+the console's address with "Peer is not authorized to use remote address").
+Verified against real pppd 2.4.9 and 2.5.2 with a console that proposes its own
+address (`pppd_plugin/tests/pppd_plugin_test.sh`): a disk authenticates and the
+link comes up with a key the bridge does not have, only when the option is on.
 
 ## Configuration
 

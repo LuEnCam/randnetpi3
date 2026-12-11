@@ -50,10 +50,13 @@ run_case() {
     name=$1; server_auth_opts=$2
     rm -f /tmp/server.log /tmp/client.log /tmp/ipup.done
     # The console side: answer CHAP with CONSOLEKEY (via `password`, so it does
-    # not read chap-secrets) and TAKE the address the server assigns, as a
-    # dial-up client does (noipdefault, no address of its own).
+    # not read chap-secrets) and PROPOSE its own address, as the real Randnet
+    # disk does. This exercises pppd address authorization, which the plugin
+    # must also satisfy (allowed_address_hook) - a console that merely accepted
+    # an assigned address would not catch the "not authorized" bug.
     client="$PPPD notty noauth user n64 password CONSOLEKEY \
-        noipdefault lcp-echo-interval 0 nodetach logfile /tmp/client.log"
+        10.9.0.2:10.9.0.1 ipcp-accept-local lcp-echo-interval 0 \
+        nodetach logfile /tmp/client.log"
     # The authenticator side: require CHAP, assign both addresses, run the
     # console side on the pty.
     timeout 25 $PPPD require-chap name Randnet $server_auth_opts \

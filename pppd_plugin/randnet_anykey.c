@@ -20,10 +20,11 @@
  * `accept_any_key = yes` is set in its config, and warns at start-up.
  *
  * Note: the hook does not re-run pppd's secret lookup, so pppd does not load
- * the peer's allowed-address list. A dial-up console that takes the address
- * the bridge assigns (as the Randnet disk and the Communication Kit do) comes
- * up fine; a peer that insists on its own fixed address would be refused at
- * IPCP. Verified with real pppd 2.4.9 and 2.5.2 (tests/pppd_plugin_test.sh).
+ * the peer's allowed-address list and would otherwise refuse the peer's IP
+ * ("Peer is not authorized to use remote address ..."). The plugin therefore
+ * also installs allowed_address_hook to authorize any address. Verified with
+ * real pppd 2.4.9 and 2.5.2, with a console that proposes its own address
+ * (tests/pppd_plugin_test.sh).
  *
  * Builds against both pppd 2.4.x (chap-new.h, add_options) and pppd 2.5.x
  * (chap.h, ppp_add_options). Build it on the machine that runs pppd, so the
@@ -71,6 +72,27 @@ char randnet_anykey_marker[] = "randnet-accept-any-key";
 static int randnet_accept_any = 0;
 
 /*
+ * Authorize any IP address the peer ends up with. Because randnet_verify
+ * does not run pppd's secret lookup, pppd never loads the peer's allowed
+ * address list, so by default it refuses the address ("Peer is not
+ * authorized to use remote address ..."). The console proposes/accepts the
+ * address the bridge assigns; allow it. allowed_address_hook is consulted by
+ * auth_ip_addr before the per-peer list, and a non-negative return decides.
+ * The argument type differs between pppd versions (u_int32_t vs uint32_t).
+ */
+#ifdef RANDNET_PPPD_25
+static int
+randnet_allow_addr(uint32_t addr)
+#else
+static int
+randnet_allow_addr(u_int32_t addr)
+#endif
+{
+    (void) addr;
+    return 1;
+}
+
+/*
  * Replaces pppd's CHAP response check. Reached only when the option installed
  * it, so it always accepts. It does not re-derive the key: the response is
  * well-formed (pppd parsed it before calling the hook), and accepting any key
@@ -105,8 +127,10 @@ randnet_enable(void)
 {
     randnet_accept_any = 1;
     chap_verify_hook = randnet_verify;
-    notice("randnet-accept-any-key: ON - any CHAP key will be accepted."
-           " Use only on a line no one else can call.");
+    allowed_address_hook = randnet_allow_addr;
+    notice("randnet-accept-any-key: ON - any CHAP key will be accepted, and"
+           " any peer address authorized. Use only on a line no one else can"
+           " call.");
     return 1;
 }
 
