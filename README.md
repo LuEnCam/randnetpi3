@@ -23,7 +23,7 @@ The installer sets up the first two, and the third when asked.
 3) Run the following command where the files are located: 
 
 ```
-sudo python3 install_randnetpi3.py --randnet-server dd.randnetdd.ch --with-tls --fix-dnsmasq-conflicts
+sudo python3 install_randnetpi3.py --randnet-server dd.randnetdd.ch --with-tls --fix-dnsmasq-conflicts --accept-any-key
 ```
 
 - You can add the parameter `--with-wrp` if your machine is powerful enough to handle the docker image for the wrp (Web Rendering Proxy) (more info at https://github.com/tenox7/wrp)
