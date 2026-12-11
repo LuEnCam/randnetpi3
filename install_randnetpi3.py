@@ -364,7 +364,8 @@ def secret_storage(secret):
 
 
 def render_config(template, secret, redirect="host", proxy_port=None,
-                  tls_host=None, tls_port=None, tunnel_port=None):
+                  tls_host=None, tls_port=None, tunnel_port=None,
+                  accept_any_key=False):
 
     kind, stored = secret_storage(secret)
 
@@ -387,6 +388,9 @@ def render_config(template, secret, redirect="host", proxy_port=None,
     text = replace(r"^chap_secret_b64\s*=.*$", b64_line, text)
     text = replace(r"^randnet_redirect\s*=.*$",
                    "randnet_redirect = " + redirect, text)
+
+    if accept_any_key:
+        text = replace(r"^accept_any_key\s*=.*$", "accept_any_key = yes", text)
 
     if proxy_port is not None and proxy_port != PROXY_PORT_DEFAULT:
         text = replace(r"^proxy_target_port\s*=.*$",
@@ -741,9 +745,76 @@ def install_packages(runner, args):
     packages = list(APT_PACKAGES)
     if args.with_tls:
         packages.append(STUNNEL_PACKAGE)
+    if args.accept_any_key:
+        # Needed to build the CHAP plugin against the installed pppd.
+        packages += ACCEPT_ANY_KEY_PACKAGES
     env = {"DEBIAN_FRONTEND": "noninteractive"}
     runner.run(["apt-get", "update"], env=env)
     runner.run(["apt-get", "install", "-y"] + packages, env=env)
+
+
+ACCEPT_ANY_KEY_PACKAGES = ["ppp-dev", "gcc", "libc6-dev"]
+PLUGIN_SOURCE = os.path.join("pppd_plugin", "randnet_anykey.c")
+PLUGIN_DEST = os.path.join(INSTALL_DIR, "randnet_anykey.so")
+
+
+def install_accept_any_plugin(runner):
+    """Build randnet_anykey.c against the installed pppd and put the .so in
+    INSTALL_DIR. pppd refuses a plugin whose version stamp differs from its
+    own, so it must be built here, on the machine that runs pppd."""
+    step("Building the accept-any-key pppd plugin")
+    source = os.path.join(HERE, PLUGIN_SOURCE)
+    if not os.path.exists(source):
+        fail("%s not found; cannot build the accept-any-key plugin" % source)
+    compiler = shutil.which("cc") or shutil.which("gcc")
+    if compiler is None and not runner.dry_run:
+        fail("no C compiler found; install gcc (ACCEPT_ANY_KEY_PACKAGES) first")
+    if runner.dry_run:
+        info("would compile %s -> %s with %s"
+             % (source, PLUGIN_DEST, compiler or "cc"))
+        return
+    runner.run([compiler, "-O2", "-fPIC", "-shared", "-o", PLUGIN_DEST, source])
+    os.chmod(PLUGIN_DEST, 0o755)
+    _warn_if_plugin_version_differs()
+
+
+def pppd_version_string():
+    """pppd's own version, e.g. '2.4.9', or None."""
+    pppd = shutil.which("pppd") or "/usr/sbin/pppd"
+    try:
+        out = subprocess.run([pppd, "--version"], stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, check=False)
+    except OSError:
+        return None
+    text = out.stdout.decode("utf-8", "replace")
+    match = re.search(r"(\d+\.\d+\.\d+)", text)
+    return match.group(1) if match else None
+
+
+def _plugin_version_stamp(path):
+    """The pppd version a built plugin is stamped for (its pppd_version),
+    or None. pppd_version is a standalone NUL-terminated "X.Y.Z" string, so
+    look for a whole token that is exactly a version - not the first
+    version-like run of digits anywhere in the ELF."""
+    try:
+        with open(path, "rb") as handle:
+            blob = handle.read()
+    except (IOError, OSError):
+        return None
+    for token in blob.split(b"\x00"):
+        if re.match(rb"^\d+\.\d+\.\d+$", token):
+            return token.decode("ascii")
+    return None
+
+
+def _warn_if_plugin_version_differs():
+    want = pppd_version_string()
+    got = _plugin_version_stamp(PLUGIN_DEST)
+    if want and got and want != got:
+        warn("the plugin is stamped for pppd %s but this pppd is %s; pppd will "
+             "refuse to load it. Rebuild on this machine." % (got, want))
+    elif want and got:
+        info("plugin built for pppd %s" % got)
 
 
 def stop_conflicting_services(runner):
@@ -1534,7 +1605,7 @@ def tls_handshake_works(host, port, timeout=10.0):
 
 
 def install_files(runner, secret, redirect, proxy_port=None, tls_host=None,
-                  tls_port=None, tunnel_port=None):
+                  tls_port=None, tunnel_port=None, accept_any_key=False):
     step("Installing files")
 
     if not runner.dry_run:
@@ -1558,7 +1629,8 @@ def install_files(runner, secret, redirect, proxy_port=None, tls_host=None,
     with open(os.path.join(HERE, "randnetpi3.conf")) as handle:
         template = handle.read()
     content, kind = render_config(template, secret, redirect, proxy_port,
-                                  tls_host, tls_port, tunnel_port)
+                                  tls_host, tls_port, tunnel_port,
+                                  accept_any_key=accept_any_key)
     if kind == "b64":
         info("Key stored base64 encoded (it has whitespace at an edge)")
     else:
@@ -1619,6 +1691,30 @@ def service_state(name):
     return out.stdout.decode("utf-8", "replace").strip() or "unknown"
 
 
+def accept_any_plugin_loads():
+    """(ok, detail): does pppd load the plugin and know its option? pppd
+    parses `plugin PATH randnet-accept-any-key` before `--version` exits, so
+    a version mismatch or a missing option shows up as a nonzero exit or a
+    complaint. Needs no dialling and no root."""
+    if not os.path.isfile(PLUGIN_DEST):
+        return False, "%s is missing" % PLUGIN_DEST
+    pppd = shutil.which("pppd") or "/usr/sbin/pppd"
+    try:
+        out = subprocess.run(
+            [pppd, "plugin", PLUGIN_DEST, "randnet-accept-any-key", "--version"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+    except OSError as exc:
+        return False, "could not run pppd: %s" % exc
+    text = out.stdout.decode("utf-8", "replace")
+    if out.returncode != 0 or "unrecognized option" in text:
+        return False, "pppd rejected it: %s" % (
+            text.strip().splitlines()[0] if text.strip() else
+            "exit %d" % out.returncode)
+    if "is for pppd version" in text:
+        return False, "version mismatch; rebuild on this machine"
+    return True, PLUGIN_DEST
+
+
 def final_health_check(args, redirect, proxy_port=None, tls_host=None,
                        tunnel_port=None):
 
@@ -1649,6 +1745,12 @@ def final_health_check(args, redirect, proxy_port=None, tls_host=None,
                "http://127.0.0.1:%d/hello" % proxy_port)
     else:
         print("  [--] browsing proxy not installed")
+
+    if args.accept_any_key:
+        ok, detail = accept_any_plugin_loads()
+        report(ok, "accept-any-key plugin loads in pppd", detail)
+    else:
+        print("  [--] accept-any-key off; pppd checks the CHAP key")
 
     if tls_host:
         state = service_state(STUNNEL_SERVICE)
@@ -2516,6 +2618,15 @@ def build_arg_parser():
         "--skip-packages", action="store_true", help="do not run apt-get"
     )
     parser.add_argument(
+        "--accept-any-key", action="store_true",
+        help="build the CHAP plugin and set accept_any_key = yes, so every "
+             "disk connects whatever its key (an original account, a "
+             "Communication Kit, a disk whose key the server changed). "
+             "INSECURE: anyone who can call the modem gets online. Use only "
+             "on a line no one else can call, such as a telephone line "
+             "simulator.",
+    )
+    parser.add_argument(
         "--randnet-server", metavar="ADDR",
         help="address of the shared Randnet server, where %s and all its "
              "subdomains will point. Omit it and the installer asks. Use "
@@ -2659,7 +2770,10 @@ def main(argv=None):
     install_packages(runner, args)
     stop_conflicting_services(runner)
     install_files(runner, secret, redirect, proxy_port, tls_host,
-                  args.tls_port, tunnel_port)
+                  args.tls_port, tunnel_port,
+                  accept_any_key=args.accept_any_key)
+    if args.accept_any_key:
+        install_accept_any_plugin(runner)
     if proxy_port:
         install_proxy(runner, args, proxy_port)
     if tls_host:

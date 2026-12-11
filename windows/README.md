@@ -90,6 +90,7 @@ trigger *At log on*.
 | Setting | Notes |
 |---|---|
 | `[ppp] local_ip`, `peer_ip` | Fixed defaults (`192.168.164.1`/`.2`). The console's traffic leaves from the PC's own address, so these never touch your LAN and no free addresses have to be found |
+| `[ppp] accept_any_key` | `no` by default, as on Linux. `yes` lets the console in whatever CHAP key it answers with; see [Accepting any CHAP key](#accepting-any-chap-key) |
 | `[modem] voice_sample_mode` | New. The `AT+VSM=` argument; see Quick start |
 | `[modem] init_commands` | New. Extra AT commands after every reset, one per line (country code for a softmodem, for instance) |
 | `[modem] flow_control` | New. `none` (as on Linux) or `rtscts` |
@@ -99,6 +100,30 @@ trigger *At log on*.
 | `[proxy]` | New. The browsing proxy's options, which the Linux installer passes on its command line |
 | `randnet_tls` | Defaults to `yes` in the template, with `randnet_redirect = dd.randnetdd.ch`: the Linux TL;DR setup |
 | pppd, iptables, dnsmasq and `/etc/hosts` settings | Gone; nothing to configure |
+
+### Accepting any CHAP key
+
+Each disk logs in with the CHAP key stored on it, and a Randnet disk and a
+Communication Kit often have different keys. A disk's key can also change
+when a server sends it new credentials. With `accept_any_key = yes` the
+bridge still sends the console its CHAP challenge and still compares the
+answer with `chap_secret`, but lets the console in either way:
+
+```
+PPP: CHAP answer does NOT match the configured key; accepted anyway because accept_any_key = yes
+```
+
+The console cannot tell: the Success packet is the same as for a matching
+key. Only the bridge checks the key, and the Randnet server never sees it,
+so nothing else changes. Measured in an emulator, 2026-12-11: a Randnet disk
+and a Communication Kit both got online with a key neither of them had, and
+were refused with the option off.
+
+The key is the only thing that keeps other callers out. Turn this on only
+on a line no one else can call, such as a telephone line simulator.
+
+Skipping the challenge altogether does not work: both disks hang up on a
+link that does not ask them to authenticate.
 
 ## Commands
 
@@ -120,6 +145,8 @@ py randnet_win.py --self-test           offline checks, no modem needed
   can on Linux.
 - The CHAP key is stored in plain text in `randnet_win.conf`. Keep the file
   readable only by your account if the PC is shared.
+- With `accept_any_key = yes`, anyone who can call the modem gets online
+  through this PC. Leave it off on a real phone line.
 - With `randnet_tls = no`, the service traffic, credentials included,
   crosses the internet in plain HTTP.
 

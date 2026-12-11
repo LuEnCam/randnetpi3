@@ -143,6 +143,10 @@ DEFAULTS = {
         "chap_name": "Randnet",
         "chap_secret": "K1QU0K@N",
         "chap_secret_b64": "",
+        # yes: a CHAP answer that does not match chap_secret is accepted
+        # anyway (and logged), so every disk connects whatever its key.
+        # Only for a line no one else can call.
+        "accept_any_key": "no",
         "ms_dns": "",
         "lcp_echo_interval": "30",
         "lcp_echo_failure": "4",
@@ -542,6 +546,14 @@ class Bridge(object):
                 raise SystemExit("ppp.%s must be an IPv4 address, got %r" % (key, value))
         self.dns_ips = parse_host_list(cfg.get("ppp", "ms_dns")) or [self.local_ip]
         self.secret = resolve_chap_secret(cfg)
+        try:
+            self.accept_any_key = cfg.getboolean("ppp", "accept_any_key")
+        except ValueError:
+            raise SystemExit("ppp.accept_any_key must be yes or no, got %r"
+                             % cfg.get("ppp", "accept_any_key"))
+        if self.accept_any_key:
+            logger.warning("ppp.accept_any_key = yes: any CHAP key is accepted. "
+                           "Anyone who can call this bridge gets online.")
         self.server_ip, note = resolve_randnet_target(cfg)
         logger.info("Randnet names -> %s (%s)", self.server_ip or "not redirected", note)
         self.own = local_addresses()
@@ -568,7 +580,8 @@ class Bridge(object):
             chap_name=self.cfg.get("ppp", "chap_name"), chap_secret=self.secret,
             chap_client=self.cfg.get("ppp", "chap_client").strip(),
             echo_interval=self.cfg.getfloat("ppp", "lcp_echo_interval"),
-            echo_failure=self.cfg.getint("ppp", "lcp_echo_failure"))
+            echo_failure=self.cfg.getint("ppp", "lcp_echo_failure"),
+            accept_any_key=self.accept_any_key)
         stack = netstack.NatStack(
             self.local_ip, self.peer_ip, session.send_ip, self.router,
             dns_hosts=self.router.dns_hosts | set(self.dns_ips),
@@ -999,9 +1012,10 @@ def do_dry_run(cfg, args):
     print("voice format   AT+VSM=%s" % cfg.get("modem", "voice_sample_mode"))
     print("addresses      this end %s, console %s, DNS %s" % (
         bridge.local_ip, bridge.peer_ip, ", ".join(bridge.dns_ips)))
-    print("CHAP           name %s, client %s, key of %d characters" % (
+    print("CHAP           name %s, client %s, key of %d characters, %s" % (
         cfg.get("ppp", "chap_name"), cfg.get("ppp", "chap_client"),
-        len(bridge.secret)))
+        len(bridge.secret),
+        "ANY key accepted" if bridge.accept_any_key else "key checked"))
     print("Randnet names  -> %s" % (bridge.server_ip or "not redirected"))
     print("this PC        %s" % ", ".join(sorted(bridge.own)))
     print("proxy          %s" % ("127.0.0.1:%s" % cfg.get("proxy", "port")

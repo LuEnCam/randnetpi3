@@ -87,6 +87,7 @@ class FakeConsole(object):
         ]
         self.lcp_acked = self.lcp_peer_acked = False
         self.chap_result = None
+        self.chap_success_info = None
         self.ipcp_acked = self.ipcp_peer_acked = False
         self.my_ip = None
         self.dns_ip = None
@@ -146,6 +147,7 @@ class FakeConsole(object):
                     ppp.CHAP_RESPONSE, ident, bytes([16]) + value + b"n64"))
             elif code == ppp.CHAP_SUCCESS:
                 self.chap_result = "success"
+                self.chap_success_info = bytes(info)
                 self.send_ipcp_request()
             elif code == ppp.CHAP_FAILURE:
                 self.chap_result = "failure"
@@ -583,11 +585,71 @@ def test_bad_key():
     check("session reason", result.get("reason"), "CHAP authentication failed")
 
 
+class _LogRecords(logging.Handler):
+    def __init__(self):
+        logging.Handler.__init__(self)
+        self.messages = []
+
+    def emit(self, record):
+        self.messages.append(record.getMessage())
+
+
+def test_accept_any_key():
+    print("end to end: accept_any_key = yes")
+    success_packets = {}
+    for key, mismatch_expected in (("WRONGKEY", True), ("K1QU0K@N", False)):
+        cfg = make_cfg()
+        cfg.set("ppp", "accept_any_key", "yes")
+        log = _LogRecords()
+        logging.getLogger("randnet-win").addHandler(log)
+        try:
+            bridge = randnet_win.Bridge(cfg)
+            link = MemoryLink()
+            stopper, thread, result = run_session_in_thread(bridge, link)
+            console = FakeConsole(link, key)
+            console.send_lcp_request()
+            check("%s: LCP opens" % key, console.wait(
+                lambda: console.lcp_acked and console.lcp_peer_acked), True)
+            check("%s: still challenged with CHAP-MD5" % key,
+                  dict(console.peer_options or []).get(ppp.LCP_AUTH),
+                  b"\xc2\x23\x05")
+            console.wait(lambda: console.chap_result)
+            check("%s: CHAP succeeds" % key, console.chap_result, "success")
+            check("%s: IPCP opens" % key, console.wait(lambda: console.ip_up),
+                  True)
+            check("%s: mismatch logged" % key,
+                  any("does NOT match" in m for m in log.messages),
+                  mismatch_expected)
+            success_packets[key] = console.chap_success_info
+            link.closed = True
+            thread.join(5)
+        finally:
+            logging.getLogger("randnet-win").removeHandler(log)
+    check("Success packet identical for a wrong and a right key",
+          success_packets["WRONGKEY"] is not None
+          and success_packets["WRONGKEY"] == success_packets["K1QU0K@N"], True)
+
+
+def test_accept_any_key_option():
+    print("accept_any_key option")
+    check("off by default", randnet_win.Bridge(make_cfg()).accept_any_key,
+          False)
+    cfg = make_cfg()
+    cfg.set("ppp", "accept_any_key", "maybe")
+    try:
+        randnet_win.Bridge(cfg)
+        outcome = "accepted"
+    except SystemExit:
+        outcome = "refused"
+    check("accept_any_key = maybe refused", outcome, "refused")
+
+
 def run():
     logging.basicConfig(level=logging.WARNING,
                         format="%(asctime)s %(levelname)-7s %(message)s")
     for test in (test_framing, test_checksums, test_dns, test_modem_helpers,
-                 test_router, test_port_detection, test_session, test_bad_key):
+                 test_router, test_port_detection, test_session, test_bad_key,
+                 test_accept_any_key, test_accept_any_key_option):
         try:
             test()
         except Exception as exc:

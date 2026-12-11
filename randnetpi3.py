@@ -58,6 +58,15 @@ DEFAULTS = {
         "chap_name": "Randnet",
         "chap_secret": "K1QU0K@N",
         "chap_secret_b64": "",
+        # yes: accept whatever CHAP key the console answers with, so one setup
+        # fits every disk (an original account, a Communication Kit, a disk
+        # whose key the server changed). The console is still challenged - the
+        # disks hang up on a link that skips authentication. Needs the pppd
+        # plugin at accept_any_key_plugin, built by install_randnetpi3.py.
+        # INSECURE: anyone who can call the modem gets online. Only for a line
+        # no one else can call (a telephone line simulator).
+        "accept_any_key": "no",
+        "accept_any_key_plugin": "/opt/randnetpi3/randnet_anykey.so",
         "ms_dns": "",
         "record_file": "",
         "log_file": "",
@@ -991,6 +1000,15 @@ class NatRules(object):
 
 
 
+def accept_any_key_enabled(cfg):
+    """Whether ppp.accept_any_key is on, or SystemExit on a bad value."""
+    try:
+        return cfg.getboolean("ppp", "accept_any_key")
+    except ValueError:
+        raise SystemExit("ppp.accept_any_key must be yes or no, got %r"
+                         % cfg.get("ppp", "accept_any_key"))
+
+
 def render_peers(cfg, device, speed, local_ip, peer_ip, debug=False):
 
     ms_dns = cfg.get("ppp", "ms_dns").strip() or local_ip
@@ -1009,6 +1027,12 @@ def render_peers(cfg, device, speed, local_ip, peer_ip, debug=False):
         "ktune",
         "noccp",
     ]
+
+    # Accept any CHAP key: load the plugin, then its option (the plugin line
+    # must come first so pppd knows the option by the time it reads it).
+    if accept_any_key_enabled(cfg):
+        lines.append("plugin %s" % cfg.get("ppp", "accept_any_key_plugin").strip())
+        lines.append("randnet-accept-any-key")
 
     if debug:
         lines.append("debug")
@@ -1148,6 +1172,17 @@ def configure_ppp(cfg, device, speed, dry_run=False, debug=False):
     if not dry_run:
         warn_about_stale_ppp_options()
         check_pppd_output_paths(cfg)
+        if accept_any_key_enabled(cfg):
+            plugin = cfg.get("ppp", "accept_any_key_plugin").strip()
+            if not os.path.isfile(plugin):
+                raise SystemExit(
+                    "ppp.accept_any_key is on but its plugin is missing: %s\n"
+                    "Build it with install_randnetpi3.py --accept-any-key, or "
+                    "set accept_any_key = no." % plugin)
+            logger.warning(
+                "ppp.accept_any_key = yes: any CHAP key is accepted. Anyone "
+                "who can call this bridge gets online. Use only on a private "
+                "line.")
 
     return peers_path, local_ip, peer_ip
 
@@ -2069,6 +2104,28 @@ def do_self_test():
     ):
         check("peers contains %r" % needed, needed in peers.split("\n"), True)
     check("no debug by default", "debug" in peers.split("\n"), False)
+    check("no plugin line by default",
+          any(l.startswith("plugin ") for l in peers.split("\n")), False)
+    check("no accept-any-key by default",
+          "randnet-accept-any-key" in peers.split("\n"), False)
+    cfg_aak = load_config()
+    cfg_aak.set("ppp", "accept_any_key", "yes")
+    cfg_aak.set("ppp", "accept_any_key_plugin", "/opt/randnetpi3/randnet_anykey.so")
+    aak = render_peers(cfg_aak, "/dev/ttyACM0", 57600, "1.1.1.1", "1.1.1.2").split("\n")
+    check("plugin line when accept_any_key on",
+          "plugin /opt/randnetpi3/randnet_anykey.so" in aak, True)
+    check("accept-any-key option after its plugin line",
+          "randnet-accept-any-key" in aak
+          and aak.index("plugin /opt/randnetpi3/randnet_anykey.so")
+          < aak.index("randnet-accept-any-key"), True)
+    cfg_bad = load_config()
+    cfg_bad.set("ppp", "accept_any_key", "maybe")
+    try:
+        accept_any_key_enabled(cfg_bad)
+        bad_outcome = "accepted"
+    except SystemExit:
+        bad_outcome = "refused"
+    check("accept_any_key = maybe refused", bad_outcome, "refused")
     check(
         "no record by default",
         any(line.startswith("record ") for line in peers.split("\n")),

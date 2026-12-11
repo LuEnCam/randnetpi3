@@ -266,7 +266,7 @@ class PppServer(object):
     def __init__(self, send_raw, on_ip, local_ip, peer_ip, dns_ips,
                  chap_name, chap_secret, chap_client="*",
                  echo_interval=30.0, echo_failure=4, on_up=None,
-                 clock=time.monotonic, rng=os.urandom):
+                 clock=time.monotonic, rng=os.urandom, accept_any_key=False):
         self._send_raw = send_raw
         self._on_ip = on_ip
         self._on_up = on_up
@@ -276,6 +276,12 @@ class PppServer(object):
         self.chap_name = chap_name
         self.chap_secret = chap_secret
         self.chap_client = chap_client or "*"
+        # The console is still challenged and its answer still compared with
+        # chap_secret; with accept_any_key a mismatch is accepted (and
+        # logged). The disks need the challenge: a link that skips CHAP is
+        # hung up on by both the Randnet disk and the Communication Kit
+        # (measured in ares, 2026-12-11).
+        self.accept_any_key = bool(accept_any_key)
         self.echo_interval = float(echo_interval or 0)
         self.echo_failure = int(echo_failure or 0)
         self.clock = clock
@@ -650,10 +656,19 @@ class PppServer(object):
         self.peer_name = name
         expected = chap_md5(ident, self.chap_secret, self._chap_challenge)
         name_ok = self.chap_client == "*" or name == self.chap_client
-        if value == expected and name_ok:
+        matched = value == expected and name_ok
+        if matched or self.accept_any_key:
             self._chap_done = True
+            # The same Success packet whether the key matched or not.
             self._send(PROTO_CHAP, build_packet(CHAP_SUCCESS, ident, b"Welcome"))
-            logger.info("PPP: CHAP authentication succeeded (console name %s)", shown)
+            if matched:
+                logger.info("PPP: CHAP authentication succeeded (console name "
+                            "%s)", shown)
+            else:
+                logger.warning(
+                    "PPP: CHAP answer does NOT match the configured %s; "
+                    "accepted anyway because accept_any_key = yes (console "
+                    "name %s)", "key" if name_ok else "chap_client", shown)
             self.phase = "network"
             self._send_ipcp_request()
             return

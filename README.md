@@ -86,6 +86,7 @@ changing anything, add `--dry-run`.
 | `--no-proxy` | Do not install the browsing proxy |
 | `--proxy-max-bytes N` | Cap the page size handed to the console (default 32768) |
 | `--with-wrp` | Also install WRP, for pages the disk's renderer cannot handle |
+| `--accept-any-key` | Accept any disk's CHAP key (builds a pppd plugin). See [Accepting any CHAP key](#accepting-any-chap-key) |
 | `--skip-dnsmasq` | Leave dnsmasq alone |
 | `--dry-run` | Change nothing |
 
@@ -132,6 +133,41 @@ Example with an account:
 Example without account:
 
 ![disk_with_account](image-3.png)
+
+## Accepting any CHAP key
+
+Each disk logs in with the key stored on it, and a Randnet disk and a Mario
+Artist Communication Kit often carry different keys. A disk's key can also be
+changed by the server. So one key in `chap-secrets` does not fit every disk,
+and reading each disk's key off it is a chore.
+
+`--accept-any-key` builds a small pppd plugin (`pppd_plugin/randnet_anykey.c`)
+and sets `accept_any_key = yes`. pppd then still challenges the disk for CHAP
+(the disks hang up on a link that does not ask them to authenticate), but
+accepts the answer whatever key produced it. One setup then works for every
+disk. The disk's own key never has to be known.
+
+```
+sudo python3 install_randnetpi3.py --randnet-server dd.example.ch --accept-any-key
+```
+
+The installer adds `ppp-dev` and `gcc`, compiles the plugin against the pppd on
+the machine (pppd refuses a plugin built for another version), installs it in
+`/opt/randnetpi3/`, and checks that pppd loads it. It builds against both
+pppd 2.4 (Debian 11/12, Raspberry Pi OS) and pppd 2.5 (Debian 13).
+
+To turn it on later, add `--accept-any-key` and re-run the installer, or set
+`accept_any_key = yes` in `/etc/randnetpi3.conf` once the plugin is built.
+
+**This is only for a line no one else can call.** With it on, anyone who dials
+the modem gets online through this machine; the key is the only thing that
+otherwise keeps a stranger out. A telephone line simulator on a desk is fine;
+a real phone line or a VoIP number is not. It is off by default.
+
+It does not weaken the CHAP maths or expose any key: pppd still challenges the
+disk, the plugin only skips the comparison. Verified against real pppd 2.4.9
+and 2.5.2 (`pppd_plugin/tests/pppd_plugin_test.sh`): a disk authenticates with
+a key the bridge does not have only when the option is on.
 
 ## Configuration
 
@@ -299,6 +335,11 @@ with root on the bridge has the key.
 
 Without `--with-tls`, the service traffic crosses the internet in plain HTTP and
 anyone on the path can read it, credentials included.
+
+With `--accept-any-key` (off by default), the CHAP key stops keeping strangers
+out: anyone who can call the modem gets online through this machine. Only use it
+on a line no one else can call, such as a telephone line simulator. See
+[Accepting any CHAP key](#accepting-any-chap-key).
 
 ## Troubleshoot
 
